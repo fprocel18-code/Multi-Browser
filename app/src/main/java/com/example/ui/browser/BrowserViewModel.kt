@@ -45,6 +45,7 @@ data class BrowserUiState(
 data class ProxyUiState(
     val isLoadingList: Boolean = false,
     val isFindingRandom: Boolean = false,
+    val isVerifyingList: Boolean = false,
     val isTesting: Boolean = false,
     val availableProxies: List<ProxyEndpoint> = emptyList(),
     val testStatus: String? = null,
@@ -319,6 +320,43 @@ class BrowserViewModel(
         }
     }
 
+    fun findWorkingProxies(protocolFilter: String? = null) {
+        viewModelScope.launch {
+            _proxyState.update {
+                it.copy(
+                    isVerifyingList = true,
+                    errorMessage = null,
+                    testStatus = "Probando túnel HTTPS real…"
+                )
+            }
+            proxyManager.findWorkingProxies(protocolFilter = protocolFilter)
+                .onSuccess { working ->
+                    val refreshedPool = proxyManager.getProxyPool(forceRefresh = false)
+                        .getOrDefault(working)
+                    _proxyState.update {
+                        it.copy(
+                            isVerifyingList = false,
+                            availableProxies = refreshedPool,
+                            testStatus = "${working.size} proxies HTTPS activos listos",
+                            errorMessage = null
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(statusMessage = "Se encontraron ${working.size} proxies HTTPS funcionando")
+                    }
+                }
+                .onFailure { err ->
+                    _proxyState.update {
+                        it.copy(
+                            isVerifyingList = false,
+                            testStatus = null,
+                            errorMessage = err.message ?: "No se encontraron proxies HTTPS activos"
+                        )
+                    }
+                }
+        }
+    }
+
     fun assignRandomWorkingProxy(protocolFilter: String? = null) {
         val current = profile.value ?: return
         viewModelScope.launch {
@@ -326,7 +364,7 @@ class BrowserViewModel(
                 it.copy(
                     isFindingRandom = true,
                     errorMessage = null,
-                    testStatus = "Probando proxies activos…"
+                    testStatus = "Verificando túnel HTTPS real…"
                 )
             }
             proxyManager.pickWorkingRandomProxy(
@@ -340,16 +378,19 @@ class BrowserViewModel(
                     proxyProtocol = endpoint.protocol
                 )
                 repository.updateProfile(updated)
+                val refreshedPool = proxyManager.getProxyPool(forceRefresh = false)
+                    .getOrDefault(_proxyState.value.availableProxies)
                 val latencyText = endpoint.latencyMs?.let { "${it} ms" } ?: "OK"
                 _proxyState.update {
                     it.copy(
                         isFindingRandom = false,
-                        testStatus = "Conectado ($latencyText)"
+                        availableProxies = refreshedPool,
+                        testStatus = "HTTPS verificado ($latencyText)"
                     )
                 }
                 _uiState.update {
                     it.copy(
-                        statusMessage = "Proxy asignado: ${endpoint.flagEmoji} ${endpoint.proxyUrl} ($latencyText)"
+                        statusMessage = "Proxy HTTPS activo: ${endpoint.flagEmoji} ${endpoint.proxyUrl} ($latencyText)"
                     )
                 }
             }.onFailure { err ->
@@ -357,11 +398,11 @@ class BrowserViewModel(
                     it.copy(
                         isFindingRandom = false,
                         testStatus = null,
-                        errorMessage = err.message ?: "No se encontró un proxy activo"
+                        errorMessage = err.message ?: "No se encontró un proxy HTTPS activo"
                     )
                 }
                 _uiState.update {
-                    it.copy(statusMessage = err.message ?: "No se encontró un proxy activo")
+                    it.copy(statusMessage = err.message ?: "No se encontró un proxy HTTPS activo")
                 }
             }
         }
@@ -379,7 +420,13 @@ class BrowserViewModel(
             repository.updateProfile(updated)
             _proxyState.update {
                 it.copy(
-                    testStatus = endpoint.latencyMs?.let { ms -> "Latencia lista: $ms ms" } ?: "Proxy aplicado",
+                    testStatus = when {
+                        endpoint.verifiedHttps && endpoint.latencyMs != null ->
+                            "HTTPS verificado (${endpoint.latencyMs} ms)"
+                        endpoint.latencyMs != null ->
+                            "Latencia lista: ${endpoint.latencyMs} ms"
+                        else -> "Proxy aplicado"
+                    },
                     errorMessage = null
                 )
             }
@@ -400,6 +447,30 @@ class BrowserViewModel(
         applyProxy(parsed)
     }
 
+    fun importProxyJson(jsonText: String) {
+        viewModelScope.launch {
+            val imported = proxyManager.importFromJsonText(jsonText)
+            if (imported.isEmpty()) {
+                _proxyState.update {
+                    it.copy(errorMessage = "El archivo JSON no contiene proxies válidos")
+                }
+                return@launch
+            }
+            val refreshed = proxyManager.getProxyPool(forceRefresh = false)
+                .getOrDefault(imported)
+            _proxyState.update {
+                it.copy(
+                    availableProxies = refreshed,
+                    testStatus = "Importados ${imported.size} proxies desde JSON",
+                    errorMessage = null
+                )
+            }
+            _uiState.update {
+                it.copy(statusMessage = "Se importaron ${imported.size} proxies desde JSON")
+            }
+        }
+    }
+
     fun disableProxy() {
         val current = profile.value ?: return
         viewModelScope.launch {
@@ -413,17 +484,31 @@ class BrowserViewModel(
         val current = profile.value ?: return
         if (!current.proxyEnabled || current.proxyAddress.isBlank()) return
         viewModelScope.launch {
-            _proxyState.update { it.copy(isTesting = true, testStatus = "Probando conexión…") }
-            val rtt = proxyManager.testProxyAddress(current.proxyAddress)
-            _proxyState.update {
-                it.copy(
-                    isTesting = false,
-                    testStatus = if (rtt != null) {
-                        "Responde en $rtt ms"
-                    } else {
-                        "Sin respuesta — prueba otro proxy"
-                    }
-                )
+            _proxyState.update { it.copy(isTesting = true, testStatus = "Probando túnel HTTPS real…") }
+            val verified = proxyManager.verifyProxyAddressForHttps(current.proxyAddress)
+            if (verified != null) {
+                if (verified.proxyUrl != current.proxyAddress) {
+                    repository.updateProfile(
+                        current.copy(
+                            proxyAddress = verified.proxyUrl,
+                            proxyProtocol = verified.protocol
+                        )
+                    )
+                }
+                _proxyState.update {
+                    it.copy(
+                        isTesting = false,
+                        testStatus = "HTTPS funcionando (${verified.latencyMs} ms)",
+                        errorMessage = null
+                    )
+                }
+            } else {
+                _proxyState.update {
+                    it.copy(
+                        isTesting = false,
+                        testStatus = "No soporta HTTPS o está caído — prueba otro"
+                    )
+                }
             }
         }
     }

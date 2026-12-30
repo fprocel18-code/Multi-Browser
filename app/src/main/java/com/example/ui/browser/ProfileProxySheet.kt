@@ -1,7 +1,10 @@
 package com.example.ui.browser
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,14 +17,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,16 +74,34 @@ fun ProfileProxySheet(
     isProxySupported: Boolean,
     onDismiss: () -> Unit,
     onLoadPool: (forceRefresh: Boolean) -> Unit,
+    onVerifyList: (protocolFilter: String?) -> Unit,
     onAssignRandom: (protocolFilter: String?) -> Unit,
     onSelectProxy: (ProxyEndpoint) -> Unit,
     onApplyManual: (String) -> Unit,
+    onImportJson: (String) -> Unit,
     onDisableProxy: () -> Unit,
     onTestCurrent: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var protocolFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var onlyVerified by rememberSaveable { mutableStateOf(false) }
     var manualInput by remember(profile.id, profile.proxyAddress) {
         mutableStateOf(profile.proxyAddress)
+    }
+
+    val jsonPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                    it.readText()
+                }
+            }.getOrNull()?.let { content ->
+                onImportJson(content)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -85,13 +110,12 @@ fun ProfileProxySheet(
         }
     }
 
-    val filteredPool = remember(proxyState.availableProxies, protocolFilter) {
-        if (protocolFilter == null) {
-            proxyState.availableProxies
-        } else {
-            proxyState.availableProxies.filter {
-                it.protocol.equals(protocolFilter, ignoreCase = true)
-            }
+    val filteredPool = remember(proxyState.availableProxies, protocolFilter, onlyVerified) {
+        proxyState.availableProxies.filter { endpoint ->
+            val matchesProto = protocolFilter == null ||
+                endpoint.protocol.equals(protocolFilter, ignoreCase = true)
+            val matchesVerified = !onlyVerified || endpoint.verifiedHttps
+            matchesProto && matchesVerified
         }
     }
 
@@ -103,10 +127,10 @@ fun ProfileProxySheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+                .fillMaxHeight(0.90f)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Encabezado
             Row(
@@ -146,7 +170,7 @@ fun ProfileProxySheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top
                 ) {
@@ -237,7 +261,7 @@ fun ProfileProxySheet(
                     ) {
                         Button(
                             onClick = { onAssignRandom(protocolFilter) },
-                            enabled = isProxySupported && !proxyState.isFindingRandom,
+                            enabled = isProxySupported && !proxyState.isFindingRandom && !proxyState.isVerifyingList,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -262,6 +286,38 @@ fun ProfileProxySheet(
                                     stringResource(R.string.proxy_searching)
                                 } else {
                                     stringResource(R.string.proxy_random_action)
+                                },
+                                maxLines = 1
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onVerifyList(protocolFilter)
+                                onlyVerified = true
+                            },
+                            enabled = isProxySupported && !proxyState.isVerifyingList && !proxyState.isFindingRandom,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("verify_proxies_button")
+                        ) {
+                            if (proxyState.isVerifyingList) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Verified,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (proxyState.isVerifyingList) {
+                                    stringResource(R.string.proxy_verifying_list)
+                                } else {
+                                    stringResource(R.string.proxy_verify_list_action)
                                 },
                                 maxLines = 1
                             )
@@ -292,7 +348,7 @@ fun ProfileProxySheet(
                 }
             }
 
-            // Ingreso manual opcional
+            // Ingreso manual + Importar JSON
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -319,17 +375,27 @@ fun ProfileProxySheet(
                 }
             }
 
-            // Filtros y cabecera de lista en vivo
+            // Filtros + actualizar + importar JSON
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilterChip(
                         selected = protocolFilter == null,
                         onClick = { protocolFilter = null },
                         label = { Text("Todos") }
+                    )
+                    FilterChip(
+                        selected = onlyVerified,
+                        onClick = { onlyVerified = !onlyVerified },
+                        label = { Text(stringResource(R.string.proxy_only_verified_filter)) }
                     )
                     FilterChip(
                         selected = protocolFilter == "http",
@@ -343,49 +409,57 @@ fun ProfileProxySheet(
                     )
                 }
 
-                IconButton(
-                    onClick = { onLoadPool(true) },
-                    enabled = !proxyState.isLoadingList,
-                    modifier = Modifier.testTag("refresh_proxy_list_button")
-                ) {
-                    if (proxyState.isLoadingList) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { jsonPicker.launch(arrayOf("application/json", "text/plain")) },
+                        modifier = Modifier.testTag("import_proxy_json_button")
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.reload)
+                            imageVector = Icons.Rounded.FileOpen,
+                            contentDescription = stringResource(R.string.proxy_import_json)
                         )
+                    }
+                    IconButton(
+                        onClick = {
+                            onlyVerified = false
+                            onLoadPool(true)
+                        },
+                        enabled = !proxyState.isLoadingList,
+                        modifier = Modifier.testTag("refresh_proxy_list_button")
+                    ) {
+                        if (proxyState.isLoadingList) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.reload)
+                            )
+                        }
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = if (proxyState.errorMessage != null) {
-                        proxyState.errorMessage
-                    } else {
-                        stringResource(R.string.proxy_pool_count, filteredPool.size)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (proxyState.errorMessage != null) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = if (proxyState.errorMessage != null) {
+                    proxyState.errorMessage
+                } else {
+                    stringResource(R.string.proxy_pool_count, filteredPool.size)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (proxyState.errorMessage != null) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-            // Lista desplazable de proxies públicos disponibles
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -393,7 +467,7 @@ fun ProfileProxySheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(
-                    items = filteredPool.take(120),
+                    items = filteredPool.take(150),
                     key = { it.proxyUrl }
                 ) { endpoint ->
                     val isSelected = profile.proxyEnabled &&
@@ -434,8 +508,11 @@ private fun ProxyListItem(
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
             1.dp,
-            if (isSelected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+            when {
+                isSelected -> MaterialTheme.colorScheme.primary
+                endpoint.verifiedHttps -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+            }
         )
     ) {
         Row(
@@ -451,15 +528,28 @@ private fun ProxyListItem(
             )
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${endpoint.host}:${endpoint.port}",
-                    fontFamily = JetBrainsMonoFontFamily,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${endpoint.host}:${endpoint.port}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (endpoint.verifiedHttps) {
+                        Text(
+                            text = "✓ HTTPS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -482,6 +572,13 @@ private fun ProxyListItem(
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (endpoint.source.isNotBlank()) {
+                        Text(
+                            text = endpoint.source,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
                     }
                 }

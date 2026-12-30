@@ -84,4 +84,8 @@
     <string name="proxy_pool_count">%d proxies gratuitos disponibles</string>
     <string name="proxy_manage_action">Configurar / Cambiar proxy</string>
     <string name="proxy_section_title">Proxy por perfil</string>
+    <string name="proxy_verify_list_action">Verificar activos</string>
+    <string name="proxy_verifying_list">Verificando…</string>
+    <string name="proxy_import_json">Importar JSON</string>
+    <string name="proxy_only_verified_filter">Activos</string>
 </resources>

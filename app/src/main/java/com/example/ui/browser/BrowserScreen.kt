@@ -616,9 +616,11 @@ fun BrowserScreen(
             isProxySupported = viewModel.isProxyOverrideSupported,
             onDismiss = { showProxySheet = false },
             onLoadPool = viewModel::loadProxyPool,
+            onVerifyList = viewModel::findWorkingProxies,
             onAssignRandom = viewModel::assignRandomWorkingProxy,
             onSelectProxy = viewModel::applyProxy,
             onApplyManual = viewModel::applyManualProxy,
+            onImportJson = viewModel::importProxyJson,
             onDisableProxy = viewModel::disableProxy,
             onTestCurrent = viewModel::testCurrentProxy
         )
