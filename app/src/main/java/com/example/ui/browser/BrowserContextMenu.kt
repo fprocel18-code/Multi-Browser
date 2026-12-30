@@ -31,8 +31,11 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +63,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.browser.VideoHitInfo
 import com.example.browser.WebViewIsolationManager
 import com.example.data.model.BrowserProfile
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -67,13 +71,22 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 data class WebContextMenuTarget(
     val linkUrl: String? = null,
     val linkText: String? = null,
-    val imageUrl: String? = null
+    val imageUrl: String? = null,
+    val videoInfo: VideoHitInfo? = null
 ) {
     val hasLink: Boolean get() = !linkUrl.isNullOrBlank()
     val hasImage: Boolean get() = !imageUrl.isNullOrBlank()
-    val displayUrl: String get() = linkUrl ?: imageUrl.orEmpty()
+    val hasVideo: Boolean get() = videoInfo != null
+    val displayUrl: String
+        get() = when {
+            hasVideo && !videoInfo?.src.isNullOrBlank() -> videoInfo!!.src!!
+            hasLink -> linkUrl.orEmpty()
+            else -> imageUrl.orEmpty()
+        }
     val displayTitle: String
         get() = when {
+            hasVideo -> "Video (${videoInfo!!.formattedCurrentTime}" +
+                if (videoInfo.hasValidDuration) " / ${videoInfo.formattedDuration})" else ")"
             !linkText.isNullOrBlank() -> linkText.trim()
             hasImage && !hasLink -> "Imagen"
             else -> displayUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
@@ -97,7 +110,9 @@ fun BrowserContextMenuDialog(
     onShareLink: (String, String?) -> Unit,
     onCopyImage: (String) -> Unit,
     onCopyImageUrl: (String) -> Unit,
-    onShareImage: (String) -> Unit
+    onShareImage: (String) -> Unit,
+    onCopyVideoFrame: (captureLastFrame: Boolean) -> Unit,
+    onDownloadVideoFrame: (captureLastFrame: Boolean) -> Unit
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -132,7 +147,14 @@ fun BrowserContextMenuDialog(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (target.hasImage && !target.hasLink) {
+                        if (target.hasVideo) {
+                            Icon(
+                                imageVector = Icons.Rounded.Videocam,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else if (target.hasImage && !target.hasLink) {
                             Icon(
                                 imageVector = Icons.Rounded.Image,
                                 contentDescription = null,
@@ -288,6 +310,76 @@ fun BrowserContextMenuDialog(
                             onShareImage(imgUrl)
                         }
                     )
+                }
+
+                // Acciones de video (copiar fotograma actual, último fotograma y descarga)
+                target.videoInfo?.let { video ->
+                    if (target.hasLink || target.hasImage) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                        )
+                    }
+                    ContextMenuItem(
+                        icon = Icons.Rounded.PhotoCamera,
+                        label = "${stringResource(R.string.ctx_copy_current_frame)} (${video.formattedCurrentTime})",
+                        testTag = "ctx_copy_current_frame",
+                        onClick = {
+                            onDismiss()
+                            onCopyVideoFrame(false)
+                        }
+                    )
+                    if (video.hasValidDuration) {
+                        ContextMenuItem(
+                            icon = Icons.Rounded.SkipNext,
+                            label = "${stringResource(R.string.ctx_copy_last_frame)} (${video.formattedDuration})",
+                            testTag = "ctx_copy_last_frame",
+                            onClick = {
+                                onDismiss()
+                                onCopyVideoFrame(true)
+                            }
+                        )
+                    }
+                    ContextMenuItem(
+                        icon = Icons.Rounded.Download,
+                        label = "${stringResource(R.string.ctx_download_current_frame)} (${video.formattedCurrentTime})",
+                        testTag = "ctx_download_current_frame",
+                        onClick = {
+                            onDismiss()
+                            onDownloadVideoFrame(false)
+                        }
+                    )
+                    if (video.hasValidDuration) {
+                        ContextMenuItem(
+                            icon = Icons.Rounded.Download,
+                            label = "${stringResource(R.string.ctx_download_last_frame)} (${video.formattedDuration})",
+                            testTag = "ctx_download_last_frame",
+                            onClick = {
+                                onDismiss()
+                                onDownloadVideoFrame(true)
+                            }
+                        )
+                    }
+                    if (video.hasDirectUrl && !video.src.isNullOrBlank()) {
+                        ContextMenuItem(
+                            icon = Icons.Rounded.Link,
+                            label = stringResource(R.string.ctx_copy_video_url),
+                            testTag = "ctx_copy_video_url",
+                            onClick = {
+                                onDismiss()
+                                onCopyLinkUrl(video.src)
+                            }
+                        )
+                        ContextMenuItem(
+                            icon = Icons.Rounded.Download,
+                            label = stringResource(R.string.ctx_download_video),
+                            testTag = "ctx_download_video",
+                            onClick = {
+                                onDismiss()
+                                onDownloadUrl(video.src, "video/*")
+                            }
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))

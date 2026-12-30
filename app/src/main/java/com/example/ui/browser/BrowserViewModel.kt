@@ -8,6 +8,8 @@ import com.example.data.model.BrowserProfile
 import com.example.data.repository.ProfileRepository
 import com.example.downloads.AppDownloadManager
 import com.example.fingerprint.FingerprintGenerator
+import com.example.proxy.FreeProxyManager
+import com.example.proxy.ProxyEndpoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,12 +42,22 @@ data class BrowserUiState(
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
 }
 
+data class ProxyUiState(
+    val isLoadingList: Boolean = false,
+    val isFindingRandom: Boolean = false,
+    val isTesting: Boolean = false,
+    val availableProxies: List<ProxyEndpoint> = emptyList(),
+    val testStatus: String? = null,
+    val errorMessage: String? = null
+)
+
 private const val DEFAULT_START_URL = "https://duckduckgo.com"
 
 class BrowserViewModel(
     private val profileId: String,
     private val repository: ProfileRepository,
-    private val downloadManager: AppDownloadManager
+    private val downloadManager: AppDownloadManager,
+    private val proxyManager: FreeProxyManager
 ) : ViewModel() {
 
     val profile: StateFlow<BrowserProfile?> = repository.observeProfile(profileId)
@@ -60,6 +72,12 @@ class BrowserViewModel(
 
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
+
+    private val _proxyState = MutableStateFlow(ProxyUiState())
+    val proxyState: StateFlow<ProxyUiState> = _proxyState.asStateFlow()
+
+    val isProxyOverrideSupported: Boolean
+        get() = repository.isolationManager.isProxyOverrideSupported()
 
     init {
         val initialTab = BrowserTabUi(url = DEFAULT_START_URL)
@@ -277,6 +295,139 @@ class BrowserViewModel(
         }
     }
 
+    fun loadProxyPool(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _proxyState.update { it.copy(isLoadingList = true, errorMessage = null) }
+            proxyManager.getProxyPool(forceRefresh)
+                .onSuccess { pool ->
+                    _proxyState.update {
+                        it.copy(
+                            isLoadingList = false,
+                            availableProxies = pool,
+                            errorMessage = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _proxyState.update {
+                        it.copy(
+                            isLoadingList = false,
+                            errorMessage = err.message ?: "Error al cargar la lista de proxies"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun assignRandomWorkingProxy(protocolFilter: String? = null) {
+        val current = profile.value ?: return
+        viewModelScope.launch {
+            _proxyState.update {
+                it.copy(
+                    isFindingRandom = true,
+                    errorMessage = null,
+                    testStatus = "Probando proxies activos…"
+                )
+            }
+            proxyManager.pickWorkingRandomProxy(
+                excludeUrl = current.proxyAddress.takeIf { current.proxyEnabled },
+                protocolFilter = protocolFilter
+            ).onSuccess { endpoint ->
+                val updated = current.copy(
+                    proxyEnabled = true,
+                    proxyAddress = endpoint.proxyUrl,
+                    proxyCountry = endpoint.displayCountry,
+                    proxyProtocol = endpoint.protocol
+                )
+                repository.updateProfile(updated)
+                val latencyText = endpoint.latencyMs?.let { "${it} ms" } ?: "OK"
+                _proxyState.update {
+                    it.copy(
+                        isFindingRandom = false,
+                        testStatus = "Conectado ($latencyText)"
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "Proxy asignado: ${endpoint.flagEmoji} ${endpoint.proxyUrl} ($latencyText)"
+                    )
+                }
+            }.onFailure { err ->
+                _proxyState.update {
+                    it.copy(
+                        isFindingRandom = false,
+                        testStatus = null,
+                        errorMessage = err.message ?: "No se encontró un proxy activo"
+                    )
+                }
+                _uiState.update {
+                    it.copy(statusMessage = err.message ?: "No se encontró un proxy activo")
+                }
+            }
+        }
+    }
+
+    fun applyProxy(endpoint: ProxyEndpoint) {
+        val current = profile.value ?: return
+        viewModelScope.launch {
+            val updated = current.copy(
+                proxyEnabled = true,
+                proxyAddress = endpoint.proxyUrl,
+                proxyCountry = endpoint.displayCountry,
+                proxyProtocol = endpoint.protocol
+            )
+            repository.updateProfile(updated)
+            _proxyState.update {
+                it.copy(
+                    testStatus = endpoint.latencyMs?.let { ms -> "Latencia lista: $ms ms" } ?: "Proxy aplicado",
+                    errorMessage = null
+                )
+            }
+            _uiState.update {
+                it.copy(statusMessage = "Proxy actualizado: ${endpoint.flagEmoji} ${endpoint.proxyUrl}")
+            }
+        }
+    }
+
+    fun applyManualProxy(rawInput: String) {
+        val parsed = FreeProxyManager.normalizeManualProxy(rawInput)
+        if (parsed == null) {
+            _proxyState.update {
+                it.copy(errorMessage = "Formato inválido. Usa http://ip:puerto o socks5://ip:puerto")
+            }
+            return
+        }
+        applyProxy(parsed)
+    }
+
+    fun disableProxy() {
+        val current = profile.value ?: return
+        viewModelScope.launch {
+            repository.updateProfile(current.copy(proxyEnabled = false))
+            _proxyState.update { it.copy(testStatus = "Conexión directa", errorMessage = null) }
+            _uiState.update { it.copy(statusMessage = "Proxy desactivado (conexión directa)") }
+        }
+    }
+
+    fun testCurrentProxy() {
+        val current = profile.value ?: return
+        if (!current.proxyEnabled || current.proxyAddress.isBlank()) return
+        viewModelScope.launch {
+            _proxyState.update { it.copy(isTesting = true, testStatus = "Probando conexión…") }
+            val rtt = proxyManager.testProxyAddress(current.proxyAddress)
+            _proxyState.update {
+                it.copy(
+                    isTesting = false,
+                    testStatus = if (rtt != null) {
+                        "Responde en $rtt ms"
+                    } else {
+                        "Sin respuesta — prueba otro proxy"
+                    }
+                )
+            }
+        }
+    }
+
     fun consumeStatusMessage() {
         _uiState.update { it.copy(statusMessage = null, lastStartedDownloadName = null) }
     }
@@ -284,11 +435,12 @@ class BrowserViewModel(
     class Factory(
         private val profileId: String,
         private val repository: ProfileRepository,
-        private val downloadManager: AppDownloadManager
+        private val downloadManager: AppDownloadManager,
+        private val proxyManager: FreeProxyManager
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return BrowserViewModel(profileId, repository, downloadManager) as T
+            return BrowserViewModel(profileId, repository, downloadManager, proxyManager) as T
         }
     }
 }

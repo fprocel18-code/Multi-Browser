@@ -11,7 +11,7 @@ import com.example.data.model.DownloadRecord
 
 @Database(
     entities = [BrowserProfile::class, DownloadRecord::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PerfilDatabase : RoomDatabase() {
@@ -109,6 +109,15 @@ abstract class PerfilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE browser_profiles ADD COLUMN proxyEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE browser_profiles ADD COLUMN proxyAddress TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE browser_profiles ADD COLUMN proxyCountry TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE browser_profiles ADD COLUMN proxyProtocol TEXT NOT NULL DEFAULT 'http'")
+            }
+        }
+
         fun getInstance(context: Context): PerfilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -116,7 +125,7 @@ abstract class PerfilDatabase : RoomDatabase() {
                     PerfilDatabase::class.java,
                     "perfil_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

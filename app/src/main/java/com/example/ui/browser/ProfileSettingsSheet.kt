@@ -17,8 +17,10 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -43,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BrowserProfile
+import com.example.proxy.FreeProxyManager
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,6 +62,8 @@ fun ProfileSettingsSheet(
         cookiesEnabled: Boolean
     ) -> Unit,
     onRegenerateFingerprint: () -> Unit,
+    onOpenProxySheet: () -> Unit,
+    onQuickRandomProxy: () -> Unit,
     onClearProfileData: () -> Unit,
     onOpenDownloads: () -> Unit,
     onExitProfile: () -> Unit
@@ -208,6 +213,90 @@ fun ProfileSettingsSheet(
                     .testTag("save_network_settings_button")
             ) {
                 Text(stringResource(R.string.save_changes))
+            }
+
+            // Proxy por perfil (ProxyController; no es VPN cifrada)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = stringResource(R.string.proxy_section_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (profile.proxyEnabled) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = if (profile.proxyEnabled && profile.proxyAddress.isNotBlank()) {
+                            "${FreeProxyManager.countryCodeToFlag(profile.proxyCountry)} ${profile.proxyAddress}"
+                        } else {
+                            stringResource(R.string.proxy_direct_connection)
+                        },
+                        fontFamily = if (profile.proxyEnabled) JetBrainsMonoFontFamily else null,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (profile.proxyEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenProxySheet()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_proxy_sheet_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.proxy_manage_action),
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onQuickRandomProxy()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("quick_random_proxy_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = stringResource(R.string.proxy_random_action),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Fingerprint inspector

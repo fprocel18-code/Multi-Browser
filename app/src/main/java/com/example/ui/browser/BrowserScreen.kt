@@ -7,7 +7,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.MotionEvent
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -100,13 +102,30 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.webkit.ScriptHandler
 import com.example.R
+import com.example.browser.BrowserVideoCapture
+import com.example.browser.VideoHitInfo
 import com.example.browser.WebMediaHelper
 import com.example.browser.WebViewIsolationManager
 import com.example.data.model.BrowserProfile
 import com.example.fingerprint.FingerprintScriptBuilder
+import com.example.proxy.FreeProxyManager
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ProfileAccentColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.lang.ref.WeakReference
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+private const val VIDEO_BRIDGE_NAME = "PerfilVideoBridge"
+
+private data class PendingVideoCapture(
+    val webViewRef: WeakReference<WebView>,
+    val downloadInsteadOfCopy: Boolean
+)
 
 private class TabWebViewSlot(
     val webView: WebView,
@@ -125,6 +144,7 @@ fun BrowserScreen(
 ) {
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val proxyState by viewModel.proxyState.collectAsStateWithLifecycle()
     val isNativeMultiProfile by viewModel.isNativeMultiProfileSupported.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -137,6 +157,7 @@ fun BrowserScreen(
     }
 
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showProxySheet by rememberSaveable { mutableStateOf(false) }
     var showTabsSheet by rememberSaveable { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<WebContextMenuTarget?>(null) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -190,12 +211,144 @@ fun BrowserScreen(
     }
 
     val tabSlots = remember { mutableStateMapOf<String, TabWebViewSlot>() }
+    val pendingVideoRequests = remember { ConcurrentHashMap<String, PendingVideoCapture>() }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    fun createVideoBridge(): Any = object {
+        @JavascriptInterface
+        fun onFrameCaptured(requestId: String, dataUrl: String, isLastFrame: Boolean) {
+            val pending = pendingVideoRequests.remove(requestId) ?: return
+            if (!dataUrl.startsWith("data:image/png;base64,", ignoreCase = true) || dataUrl.length > 25_000_000) {
+                mainHandler.post {
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("No se pudo procesar el fotograma")
+                    }
+                }
+                return
+            }
+            mainHandler.post {
+                if (pending.downloadInsteadOfCopy) {
+                    val prefix = if (isLastFrame) "ultimo_fotograma" else "fotograma"
+                    viewModel.startDownload(
+                        url = dataUrl,
+                        contentDisposition = "attachment; filename=\"${prefix}_${System.currentTimeMillis()}.png\"",
+                        mimeType = "image/png"
+                    )
+                } else {
+                    coroutineScope.launch {
+                        val ok = WebMediaHelper.copyDataUrlImageToClipboard(context, dataUrl)
+                        snackbarHostState.showSnackbar(
+                            when {
+                                !ok -> "No se pudo copiar el fotograma"
+                                isLastFrame -> "Último fotograma copiado al portapapeles"
+                                else -> "Fotograma actual copiado al portapapeles"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onNeedsNativeCapture(
+            requestId: String,
+            left: Float,
+            top: Float,
+            width: Float,
+            height: Float,
+            isLastFrame: Boolean
+        ) {
+            val pending = pendingVideoRequests.remove(requestId) ?: return
+            val targetWebView = pending.webViewRef.get() ?: return
+            mainHandler.post {
+                BrowserVideoCapture.captureNativeVideoRect(
+                    webView = targetWebView,
+                    rectLeftCss = left,
+                    rectTopCss = top,
+                    rectWidthCss = width,
+                    rectHeightCss = height
+                ) { bitmap ->
+                    targetWebView.evaluateJavascript(
+                        BrowserVideoCapture.restoreAfterNativeCaptureScript(requestId),
+                        null
+                    )
+                    if (bitmap == null) {
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("No se pudo capturar el fotograma")
+                        }
+                        return@captureNativeVideoRect
+                    }
+                    if (pending.downloadInsteadOfCopy) {
+                        coroutineScope.launch {
+                            val dataUrl = withContext(Dispatchers.Default) {
+                                try {
+                                    BrowserVideoCapture.bitmapToPngDataUrl(bitmap)
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                            }
+                            val prefix = if (isLastFrame) "ultimo_fotograma" else "fotograma"
+                            viewModel.startDownload(
+                                url = dataUrl,
+                                contentDisposition = "attachment; filename=\"${prefix}_${System.currentTimeMillis()}.png\"",
+                                mimeType = "image/png"
+                            )
+                        }
+                    } else {
+                        coroutineScope.launch {
+                            val ok = try {
+                                WebMediaHelper.copyBitmapToClipboard(context, bitmap)
+                            } finally {
+                                bitmap.recycle()
+                            }
+                            snackbarHostState.showSnackbar(
+                                when {
+                                    !ok -> "No se pudo copiar el fotograma"
+                                    isLastFrame -> "Último fotograma copiado al portapapeles"
+                                    else -> "Fotograma actual copiado al portapapeles"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onFrameError(requestId: String, message: String) {
+            pendingVideoRequests.remove(requestId) ?: return
+            val safeMessage = message.take(120).ifBlank { "No se pudo capturar el fotograma" }
+            mainHandler.post {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(safeMessage)
+                }
+            }
+        }
+    }
+
+    fun triggerVideoFrameCapture(
+        webView: WebView,
+        captureLastFrame: Boolean,
+        downloadInsteadOfCopy: Boolean
+    ) {
+        val requestId = UUID.randomUUID().toString().replace("-", "")
+        pendingVideoRequests[requestId] = PendingVideoCapture(
+            webViewRef = WeakReference(webView),
+            downloadInsteadOfCopy = downloadInsteadOfCopy
+        )
+        webView.evaluateJavascript(
+            BrowserVideoCapture.captureFrameScript(captureLastFrame, requestId),
+            null
+        )
+    }
 
     // Al salir del navegador, limpiar trazas de historial y formularios de sesión
     DisposableEffect(Unit) {
         onDispose {
+            pendingVideoRequests.clear()
             tabSlots.values.forEach { slot ->
                 runCatching {
+                    slot.webView.removeJavascriptInterface(VIDEO_BRIDGE_NAME)
                     slot.scriptHandler?.remove()
                     slot.webView.stopLoading()
                     isolationManager.wipeTransientSessionTraces(context, slot.webView)
@@ -205,6 +358,7 @@ fun BrowserScreen(
                 }
             }
             tabSlots.clear()
+            isolationManager.clearProfileProxy()
             activeUploadCallback?.onReceiveValue(null)
             activeUploadCallback = null
         }
@@ -260,6 +414,30 @@ fun BrowserScreen(
         ).joinToString("|")
     }
 
+    val proxyConfigSignature = remember(currentProfile.proxyEnabled, currentProfile.proxyAddress) {
+        "${currentProfile.proxyEnabled}|${currentProfile.proxyAddress}"
+    }
+    var lastAppliedProxySignature by remember { mutableStateOf<String?>(null) }
+
+    // Aplicar proxy del perfil activo antes de recargar pestañas abiertas
+    LaunchedEffect(proxyConfigSignature) {
+        if (lastAppliedProxySignature != proxyConfigSignature) {
+            isolationManager.applyProfileProxy(currentProfile) {
+                mainHandler.post {
+                    val hadPrevious = lastAppliedProxySignature != null
+                    lastAppliedProxySignature = proxyConfigSignature
+                    if (hadPrevious) {
+                        tabSlots.values.forEach { slot ->
+                            if (slot.hasLoadedInitialUrl) {
+                                slot.webView.reload()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Reaplicar configuración y fingerprint si cambian los ajustes mientras hay pestañas abiertas
     LaunchedEffect(profileConfigSignature) {
         tabSlots.values.forEach { slot ->
@@ -306,6 +484,7 @@ fun BrowserScreen(
                 progress = activeTab.progress,
                 tabCount = uiState.tabs.size,
                 onBackToProfiles = onNavigateBackToProfiles,
+                onProxyBadgeClick = { showProxySheet = true },
                 onAddressChange = viewModel::onAddressInputChange,
                 onAddressFocusChange = { focused ->
                     if (focused) {
@@ -341,6 +520,7 @@ fun BrowserScreen(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
+                                    addJavascriptInterface(createVideoBridge(), VIDEO_BRIDGE_NAME)
                                 }
                                 val handler = isolationManager.configureWebViewForProfile(
                                     webView = createdWebView,
@@ -419,11 +599,28 @@ fun BrowserScreen(
             onDismiss = { showSettingsSheet = false },
             onSaveNetworkSettings = viewModel::updateNetworkSettings,
             onRegenerateFingerprint = viewModel::regenerateFingerprint,
+            onOpenProxySheet = { showProxySheet = true },
+            onQuickRandomProxy = { viewModel.assignRandomWorkingProxy() },
             onClearProfileData = {
                 viewModel.clearCurrentProfileData(tabSlots.values.map { it.webView })
             },
             onOpenDownloads = onOpenDownloads,
             onExitProfile = onNavigateBackToProfiles
+        )
+    }
+
+    if (showProxySheet) {
+        ProfileProxySheet(
+            profile = currentProfile,
+            proxyState = proxyState,
+            isProxySupported = viewModel.isProxyOverrideSupported,
+            onDismiss = { showProxySheet = false },
+            onLoadPool = viewModel::loadProxyPool,
+            onAssignRandom = viewModel::assignRandomWorkingProxy,
+            onSelectProxy = viewModel::applyProxy,
+            onApplyManual = viewModel::applyManualProxy,
+            onDisableProxy = viewModel::disableProxy,
+            onTestCurrent = viewModel::testCurrentProxy
         )
     }
 
@@ -444,6 +641,7 @@ fun BrowserScreen(
                 viewModel.closeTab(tabId) { removedId ->
                     tabSlots.remove(removedId)?.let { removed ->
                         runCatching {
+                            removed.webView.removeJavascriptInterface(VIDEO_BRIDGE_NAME)
                             removed.scriptHandler?.remove()
                             removed.webView.stopLoading()
                             isolationManager.wipeTransientSessionTraces(context, removed.webView)
@@ -511,6 +709,24 @@ fun BrowserScreen(
                         profile = currentProfile,
                         isolationManager = isolationManager,
                         imageUrl = imgUrl
+                    )
+                }
+            },
+            onCopyVideoFrame = { captureLastFrame ->
+                tabSlots[activeTab.id]?.webView?.let { wv ->
+                    triggerVideoFrameCapture(
+                        webView = wv,
+                        captureLastFrame = captureLastFrame,
+                        downloadInsteadOfCopy = false
+                    )
+                }
+            },
+            onDownloadVideoFrame = { captureLastFrame ->
+                tabSlots[activeTab.id]?.webView?.let { wv ->
+                    triggerVideoFrameCapture(
+                        webView = wv,
+                        captureLastFrame = captureLastFrame,
+                        downloadInsteadOfCopy = true
                     )
                 }
             }
@@ -594,6 +810,27 @@ private fun resolveDocumentMimeTypes(acceptTypes: List<String>): Array<String> {
     return if (valid.isNotEmpty()) valid.toTypedArray() else arrayOf("*/*")
 }
 
+private fun parseVideoHitInfo(rawResult: String?): VideoHitInfo? {
+    if (rawResult.isNullOrBlank() || rawResult == "null") return null
+    return runCatching {
+        val inner = JSONTokener(rawResult).nextValue() as? String ?: return null
+        if (inner.isBlank() || inner == "null") return null
+        val json = JSONObject(inner)
+        VideoHitInfo(
+            src = json.optString("src").takeIf { it.isNotBlank() },
+            poster = json.optString("poster").takeIf { it.isNotBlank() },
+            currentTime = json.optDouble("currentTime", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            duration = json.optDouble("duration", 0.0).takeIf { it.isFinite() } ?: 0.0,
+            videoWidth = json.optInt("videoWidth", 0),
+            videoHeight = json.optInt("videoHeight", 0),
+            rectLeftCss = json.optDouble("rectLeft", 0.0).toFloat(),
+            rectTopCss = json.optDouble("rectTop", 0.0).toFloat(),
+            rectWidthCss = json.optDouble("rectWidth", 0.0).toFloat(),
+            rectHeightCss = json.optDouble("rectHeight", 0.0).toFloat()
+        )
+    }.getOrNull()
+}
+
 @Composable
 private fun BrowserTopBar(
     profile: BrowserProfile,
@@ -603,6 +840,7 @@ private fun BrowserTopBar(
     progress: Int,
     tabCount: Int,
     onBackToProfiles: () -> Unit,
+    onProxyBadgeClick: () -> Unit,
     onAddressChange: (String) -> Unit,
     onAddressFocusChange: (Boolean) -> Unit,
     onClearAddress: () -> Unit,
@@ -661,6 +899,24 @@ private fun BrowserTopBar(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
+                        )
+                    }
+                }
+
+                if (profile.proxyEnabled && profile.proxyAddress.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onProxyBadgeClick)
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("active_proxy_badge"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = FreeProxyManager.countryCodeToFlag(profile.proxyCountry),
+                            style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
@@ -943,6 +1199,17 @@ private fun IsolatedWebViewHost(
                 }
             }
 
+            var lastTouchX = 0f
+            var lastTouchY = 0f
+            @SuppressLint("ClickableViewAccessibility")
+            webView.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                }
+                false
+            }
+
             webView.setOnLongClickListener { view ->
                 val wv = view as? WebView ?: return@setOnLongClickListener false
                 val hit = wv.hitTestResult
@@ -983,7 +1250,22 @@ private fun IsolatedWebViewHost(
                         true
                     }
 
-                    else -> false
+                    else -> {
+                        if (profile.javaScriptEnabled) {
+                            val density = wv.resources.displayMetrics.density.coerceAtLeast(1f)
+                            val cssX = lastTouchX / density
+                            val cssY = lastTouchY / density
+                            wv.evaluateJavascript(
+                                BrowserVideoCapture.probeVideoAtPointScript(cssX, cssY)
+                            ) { rawResult ->
+                                val videoInfo = parseVideoHitInfo(rawResult)
+                                if (videoInfo != null) {
+                                    onLongPressTarget(WebContextMenuTarget(videoInfo = videoInfo))
+                                }
+                            }
+                        }
+                        false
+                    }
                 }
             }
 
@@ -1123,10 +1405,12 @@ private fun IsolatedWebViewHost(
 
             if (!slot.hasLoadedInitialUrl) {
                 slot.hasLoadedInitialUrl = true
-                webView.loadUrl(
-                    tab.url,
-                    mapOf("Accept-Language" to profile.languagesCsv)
-                )
+                val headers = mapOf("Accept-Language" to profile.languagesCsv)
+                isolationManager.applyProfileProxy(profile) {
+                    webView.post {
+                        webView.loadUrl(tab.url, headers)
+                    }
+                }
             }
 
             webView

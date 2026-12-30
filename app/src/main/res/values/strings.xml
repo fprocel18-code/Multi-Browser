@@ -33,7 +33,7 @@
     <string name="full_cleanup_all_message">Se eliminarán de inmediato todas las cookies, caché, almacenamiento web, formularios y particiones de todos los perfiles. Los perfiles configurados permanecerán limpios e intactos.</string>
     <string name="profile_settings">Configuración y Huella</string>
     <string name="fingerprint_section">Huella Digital (Fingerprint)</string>
-    <string name="network_section">Motor y Red (Sin Proxy)</string>
+    <string name="network_section">Motor y Red</string>
     <string name="regenerate_fingerprint">Regenerar huella</string>
     <string name="user_agent_label">User-Agent</string>
     <string name="javascript_enabled">JavaScript</string>
@@ -65,4 +65,23 @@
     <string name="upload_camera_video">Cámara de video</string>
     <string name="upload_photos_videos">Fotos y videos</string>
     <string name="upload_files">Archivos</string>
+    <string name="ctx_copy_current_frame">Copiar fotograma actual</string>
+    <string name="ctx_copy_last_frame">Copiar último fotograma</string>
+    <string name="ctx_download_current_frame">Descargar fotograma actual</string>
+    <string name="ctx_download_last_frame">Descargar último fotograma</string>
+    <string name="ctx_copy_video_url">Copiar dirección del video</string>
+    <string name="ctx_download_video">Descargar video</string>
+    <string name="proxy_sheet_title">Proxy del perfil</string>
+    <string name="proxy_sheet_subtitle">WebView ProxyController · No es VPN cifrada</string>
+    <string name="proxy_security_warning">Los proxies públicos gratuitos no cifran tu tráfico como una VPN y pueden fallar o registrar datos HTTP. Evita contraseñas o banca al usarlos.</string>
+    <string name="proxy_not_supported_warning">Esta versión de WebView en el dispositivo no admite ProxyController.</string>
+    <string name="proxy_direct_connection">Conexión directa (sin proxy)</string>
+    <string name="proxy_random_action">Proxy aleatorio</string>
+    <string name="proxy_searching">Buscando…</string>
+    <string name="proxy_test_action">Probar conexión</string>
+    <string name="proxy_manual_hint">http://ip:puerto o socks5://ip:puerto</string>
+    <string name="proxy_apply_action">Aplicar</string>
+    <string name="proxy_pool_count">%d proxies gratuitos disponibles</string>
+    <string name="proxy_manage_action">Configurar / Cambiar proxy</string>
+    <string name="proxy_section_title">Proxy por perfil</string>
 </resources>

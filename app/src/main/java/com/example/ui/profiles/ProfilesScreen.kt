@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.BrowserProfile
+import com.example.proxy.FreeProxyManager
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ProfileAccentColors
 
@@ -522,7 +523,12 @@ private fun ProfileCard(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = "${profile.timezoneId} · Sin historial",
+                    text = if (profile.proxyEnabled && profile.proxyAddress.isNotBlank()) {
+                        val flag = FreeProxyManager.countryCodeToFlag(profile.proxyCountry)
+                        "${profile.timezoneId} · $flag ${profile.proxyProtocol.uppercase()} · Sin historial"
+                    } else {
+                        "${profile.timezoneId} · Sin historial"
+                    },
                     fontFamily = JetBrainsMonoFontFamily,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.9f),

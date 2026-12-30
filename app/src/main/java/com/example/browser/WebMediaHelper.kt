@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Base64
 import android.webkit.MimeTypeMap
@@ -47,6 +48,55 @@ object WebMediaHelper {
         val uri = FileProvider.getUriForFile(context, authority(context), file)
         return file to uri
     }
+
+    suspend fun copyBitmapToClipboard(context: Context, bitmap: Bitmap): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = sharedImagesDir(context)
+                val file = File(dir, "frame_${System.currentTimeMillis()}.png")
+                file.outputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                val uri = FileProvider.getUriForFile(context, authority(context), file)
+                withContext(Dispatchers.Main) {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "Fotograma", uri))
+                }
+                true
+            }.getOrDefault(false)
+        }
+
+    suspend fun copyDataUrlImageToClipboard(context: Context, dataUrl: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val commaIdx = dataUrl.indexOf(',')
+                if (commaIdx <= 0) return@withContext false
+                val meta = dataUrl.substring(5, commaIdx)
+                val mime = meta.substringBefore(';').ifBlank { "image/png" }
+                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "png"
+                val payload = dataUrl.substring(commaIdx + 1)
+                val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                }
+                val file = File(sharedImagesDir(context), "frame_${System.currentTimeMillis()}.$ext")
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(context, authority(context), file)
+                withContext(Dispatchers.Main) {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, "Fotograma", uri))
+                }
+                true
+            }.getOrDefault(false)
+        }
+
+    private fun sharedImagesDir(context: Context): File =
+        File(context.cacheDir, "shared_images").apply {
+            mkdirs()
+            listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 300_000L }
+                ?.forEach { it.delete() }
+        }
 
     suspend fun copyImageToClipboard(
         context: Context,

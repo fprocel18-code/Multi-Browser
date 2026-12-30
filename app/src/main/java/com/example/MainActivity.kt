@@ -88,7 +88,8 @@ private fun PerfilBrowserNavGraph(appContainer: AppContainer) {
                     BrowserViewModel.Factory(
                         profileId = profileId,
                         repository = appContainer.profileRepository,
-                        downloadManager = appContainer.appDownloadManager
+                        downloadManager = appContainer.appDownloadManager,
+                        proxyManager = appContainer.freeProxyManager
                     )
                 }
             )
