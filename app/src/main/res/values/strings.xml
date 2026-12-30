@@ -49,4 +49,20 @@
     <string name="downloads_empty_body">Cualquier archivo que descargues desde cualquier perfil aparecerá aquí para abrirlo o administrarlo.</string>
     <string name="downloads_clear_all">Limpiar descargas</string>
     <string name="downloads_clear_confirm">Se eliminarán todas las descargas registradas de la lista del gestor.</string>
+    <string name="ctx_open_new_tab">Abrir en una pestaña nueva</string>
+    <string name="ctx_open_image_new_tab">Abrir imagen en una pestaña nueva</string>
+    <string name="ctx_preview_page">Obtener vista previa de la página</string>
+    <string name="ctx_copy_link_url">Copiar dirección del vínculo</string>
+    <string name="ctx_copy_link_text">Copiar texto del vínculo</string>
+    <string name="ctx_download_link">Descargar vínculo</string>
+    <string name="ctx_share_link">Compartir vínculo</string>
+    <string name="ctx_copy_image">Copiar imagen</string>
+    <string name="ctx_copy_image_url">Copiar dirección de la imagen</string>
+    <string name="ctx_download_image">Descargar imagen</string>
+    <string name="ctx_share_image">Compartir imagen</string>
+    <string name="upload_chooser_title">Seleccionar una acción</string>
+    <string name="upload_camera_photo">Cámara</string>
+    <string name="upload_camera_video">Cámara de video</string>
+    <string name="upload_photos_videos">Fotos y videos</string>
+    <string name="upload_files">Archivos</string>
 </resources>

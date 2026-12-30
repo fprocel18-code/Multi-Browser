@@ -2,15 +2,23 @@ package com.example.ui.browser
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -88,14 +96,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.webkit.ScriptHandler
 import com.example.R
+import com.example.browser.WebMediaHelper
 import com.example.browser.WebViewIsolationManager
 import com.example.data.model.BrowserProfile
 import com.example.fingerprint.FingerprintScriptBuilder
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ProfileAccentColors
+import kotlinx.coroutines.launch
 
 private class TabWebViewSlot(
     val webView: WebView,
@@ -119,6 +130,7 @@ fun BrowserScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         isolationManager.warmUpAsync(context)
@@ -126,6 +138,56 @@ fun BrowserScreen(
 
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showTabsSheet by rememberSaveable { mutableStateOf(false) }
+    var contextMenuTarget by remember { mutableStateOf<WebContextMenuTarget?>(null) }
+    var previewUrl by remember { mutableStateOf<String?>(null) }
+    var pendingFileUpload by remember { mutableStateOf<PendingFileUpload?>(null) }
+    var activeUploadCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val finishUpload: (Array<Uri>?) -> Unit = { uris ->
+        activeUploadCallback?.onReceiveValue(uris)
+        activeUploadCallback = null
+        pendingFileUpload = null
+        pendingCameraUri = null
+    }
+
+    val singleMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        finishUpload(uri?.let { arrayOf(it) })
+    }
+
+    val multiMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        finishUpload(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+    }
+
+    val singleDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        finishUpload(uri?.let { arrayOf(it) })
+    }
+
+    val multiDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        finishUpload(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+    }
+
+    val takePhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = pendingCameraUri
+        finishUpload(if (success && uri != null) arrayOf(uri) else null)
+    }
+
+    val recordVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val uri = pendingCameraUri
+        finishUpload(if (success && uri != null) arrayOf(uri) else null)
+    }
 
     val tabSlots = remember { mutableStateMapOf<String, TabWebViewSlot>() }
 
@@ -143,6 +205,8 @@ fun BrowserScreen(
                 }
             }
             tabSlots.clear()
+            activeUploadCallback?.onReceiveValue(null)
+            activeUploadCallback = null
         }
     }
 
@@ -304,6 +368,16 @@ fun BrowserScreen(
                         },
                         onDownloadRequest = { url, disposition, mimeType ->
                             viewModel.startDownload(url, disposition, mimeType)
+                        },
+                        onLongPressTarget = { target ->
+                            contextMenuTarget = target
+                        },
+                        onShowFileChooser = { callback, params ->
+                            activeUploadCallback?.onReceiveValue(null)
+                            val request = PendingFileUpload.fromParams(callback, params)
+                            activeUploadCallback = callback
+                            pendingFileUpload = request
+                            true
                         }
                     )
                 }
@@ -381,6 +455,143 @@ fun BrowserScreen(
             }
         )
     }
+
+    contextMenuTarget?.let { target ->
+        BrowserContextMenuDialog(
+            target = target,
+            onDismiss = { contextMenuTarget = null },
+            onOpenInNewTab = { url ->
+                viewModel.addNewTab(initialUrl = url)
+            },
+            onPreviewPage = { url ->
+                previewUrl = url
+            },
+            onCopyLinkUrl = { url ->
+                WebMediaHelper.copyTextToClipboard(context, "Vínculo", url)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Dirección del vínculo copiada")
+                }
+            },
+            onCopyLinkText = { text ->
+                WebMediaHelper.copyTextToClipboard(context, "Texto", text)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Texto del vínculo copiado")
+                }
+            },
+            onDownloadUrl = { url, mimeHint ->
+                viewModel.startDownload(url, null, mimeHint)
+            },
+            onShareLink = { url, title ->
+                WebMediaHelper.shareLink(context, url, title)
+            },
+            onCopyImage = { imgUrl ->
+                coroutineScope.launch {
+                    val ok = WebMediaHelper.copyImageToClipboard(
+                        context = context,
+                        profile = currentProfile,
+                        isolationManager = isolationManager,
+                        imageUrl = imgUrl
+                    )
+                    snackbarHostState.showSnackbar(
+                        if (ok) "Imagen copiada al portapapeles"
+                        else "No se pudo copiar la imagen"
+                    )
+                }
+            },
+            onCopyImageUrl = { imgUrl ->
+                WebMediaHelper.copyTextToClipboard(context, "URL de imagen", imgUrl)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Dirección de la imagen copiada")
+                }
+            },
+            onShareImage = { imgUrl ->
+                coroutineScope.launch {
+                    WebMediaHelper.shareImage(
+                        context = context,
+                        profile = currentProfile,
+                        isolationManager = isolationManager,
+                        imageUrl = imgUrl
+                    )
+                }
+            }
+        )
+    }
+
+    previewUrl?.let { urlToPreview ->
+        PagePreviewSheet(
+            url = urlToPreview,
+            profile = currentProfile,
+            isolationManager = isolationManager,
+            onOpenInNewTab = { url -> viewModel.addNewTab(initialUrl = url) },
+            onDismiss = { previewUrl = null }
+        )
+    }
+
+    pendingFileUpload?.let { upload ->
+        FileUploadChooserSheet(
+            upload = upload,
+            onTakePhoto = {
+                pendingFileUpload = null
+                runCatching {
+                    val (_, uri) = WebMediaHelper.createTempCaptureUri(context, isVideo = false)
+                    pendingCameraUri = uri
+                    takePhotoLauncher.launch(uri)
+                }.onFailure {
+                    finishUpload(null)
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("No se pudo abrir la cámara")
+                    }
+                }
+            },
+            onRecordVideo = {
+                pendingFileUpload = null
+                runCatching {
+                    val (_, uri) = WebMediaHelper.createTempCaptureUri(context, isVideo = true)
+                    pendingCameraUri = uri
+                    recordVideoLauncher.launch(uri)
+                }.onFailure {
+                    finishUpload(null)
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("No se pudo abrir la cámara de video")
+                    }
+                }
+            },
+            onPickPhotosOrVideos = {
+                pendingFileUpload = null
+                val mediaType = when {
+                    upload.acceptsImages && !upload.acceptsVideos ->
+                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                    upload.acceptsVideos && !upload.acceptsImages ->
+                        ActivityResultContracts.PickVisualMedia.VideoOnly
+                    else ->
+                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                }
+                val request = PickVisualMediaRequest(mediaType)
+                if (upload.allowMultiple) {
+                    multiMediaPicker.launch(request)
+                } else {
+                    singleMediaPicker.launch(request)
+                }
+            },
+            onPickAnyFile = {
+                pendingFileUpload = null
+                val mimeTypes = resolveDocumentMimeTypes(upload.acceptTypes)
+                if (upload.allowMultiple) {
+                    multiDocPicker.launch(mimeTypes)
+                } else {
+                    singleDocPicker.launch(mimeTypes)
+                }
+            },
+            onDismissCancel = {
+                finishUpload(null)
+            }
+        )
+    }
+}
+
+private fun resolveDocumentMimeTypes(acceptTypes: List<String>): Array<String> {
+    val valid = acceptTypes.filter { it.contains("/") && !it.startsWith(".") }
+    return if (valid.isNotEmpty()) valid.toTypedArray() else arrayOf("*/*")
 }
 
 @Composable
@@ -712,7 +923,12 @@ private fun IsolatedWebViewHost(
         errorMessage: String?,
         clearError: Boolean
     ) -> Unit,
-    onDownloadRequest: (url: String, contentDisposition: String?, mimeType: String?) -> Unit
+    onDownloadRequest: (url: String, contentDisposition: String?, mimeType: String?) -> Unit,
+    onLongPressTarget: (WebContextMenuTarget) -> Unit,
+    onShowFileChooser: (
+        ValueCallback<Array<Uri>>,
+        WebChromeClient.FileChooserParams?
+    ) -> Boolean
 ) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -724,6 +940,50 @@ private fun IsolatedWebViewHost(
             webView.setDownloadListener { url, _, contentDisposition, mimetype, _ ->
                 if (!url.isNullOrBlank()) {
                     onDownloadRequest(url, contentDisposition, mimetype)
+                }
+            }
+
+            webView.setOnLongClickListener { view ->
+                val wv = view as? WebView ?: return@setOnLongClickListener false
+                val hit = wv.hitTestResult
+                when (hit.type) {
+                    WebView.HitTestResult.IMAGE_TYPE -> {
+                        val imgUrl = hit.extra
+                        if (!imgUrl.isNullOrBlank()) {
+                            onLongPressTarget(WebContextMenuTarget(imageUrl = imgUrl))
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                        val handler = Handler(Looper.getMainLooper()) { msg ->
+                            val data = msg.data
+                            val linkUrl = data.getString("url")?.takeIf { it.isNotBlank() }
+                                ?: if (hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) hit.extra else null
+                            val imgUrl = data.getString("src")?.takeIf { it.isNotBlank() }
+                                ?: if (hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) hit.extra else null
+                            val linkText = data.getString("title")?.trim()?.takeIf { it.isNotBlank() }
+
+                            if (!linkUrl.isNullOrBlank() || !imgUrl.isNullOrBlank()) {
+                                onLongPressTarget(
+                                    WebContextMenuTarget(
+                                        linkUrl = linkUrl,
+                                        linkText = linkText,
+                                        imageUrl = imgUrl
+                                    )
+                                )
+                            }
+                            true
+                        }
+                        val message = Message.obtain(handler)
+                        wv.requestFocusNodeHref(message)
+                        true
+                    }
+
+                    else -> false
                 }
             }
 
@@ -840,6 +1100,15 @@ private fun IsolatedWebViewHost(
                         null,
                         false
                     )
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null) return false
+                    return onShowFileChooser(filePathCallback, fileChooserParams)
                 }
             }
 
