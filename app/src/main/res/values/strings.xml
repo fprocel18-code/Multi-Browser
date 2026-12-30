@@ -71,21 +71,9 @@
     <string name="ctx_download_last_frame">Descargar último fotograma</string>
     <string name="ctx_copy_video_url">Copiar dirección del video</string>
     <string name="ctx_download_video">Descargar video</string>
-    <string name="proxy_sheet_title">Proxy del perfil</string>
-    <string name="proxy_sheet_subtitle">WebView ProxyController · No es VPN cifrada</string>
-    <string name="proxy_security_warning">Los proxies públicos gratuitos no cifran tu tráfico como una VPN y pueden fallar o registrar datos HTTP. Evita contraseñas o banca al usarlos.</string>
-    <string name="proxy_not_supported_warning">Esta versión de WebView en el dispositivo no admite ProxyController.</string>
-    <string name="proxy_direct_connection">Conexión directa (sin proxy)</string>
-    <string name="proxy_random_action">Proxy aleatorio</string>
-    <string name="proxy_searching">Buscando…</string>
-    <string name="proxy_test_action">Probar conexión</string>
-    <string name="proxy_manual_hint">http://ip:puerto o socks5://ip:puerto</string>
-    <string name="proxy_apply_action">Aplicar</string>
-    <string name="proxy_pool_count">%d proxies gratuitos disponibles</string>
-    <string name="proxy_manage_action">Configurar / Cambiar proxy</string>
-    <string name="proxy_section_title">Proxy por perfil</string>
-    <string name="proxy_verify_list_action">Verificar activos</string>
-    <string name="proxy_verifying_list">Verificando…</string>
-    <string name="proxy_import_json">Importar JSON</string>
-    <string name="proxy_only_verified_filter">Activos</string>
+    <string name="vpn_title">VPN WireGuard</string>
+    <string name="vpn_blocked_title">Tráfico web pausado</string>
+    <string name="vpn_blocked_reconnect">Reconectar VPN</string>
+    <string name="vpn_blocked_open_settings">Abrir VPN</string>
+    <string name="vpn_blocked_allow_direct">Continuar sin VPN</string>
 </resources>

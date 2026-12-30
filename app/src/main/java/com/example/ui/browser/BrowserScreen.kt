@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,12 +68,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -108,9 +111,11 @@ import com.example.browser.WebMediaHelper
 import com.example.browser.WebViewIsolationManager
 import com.example.data.model.BrowserProfile
 import com.example.fingerprint.FingerprintScriptBuilder
-import com.example.proxy.FreeProxyManager
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ProfileAccentColors
+import com.example.vpn.PublicIpVerifier
+import com.example.vpn.VpnConnectionPhase
+import com.example.vpn.VpnUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -139,12 +144,15 @@ private class TabWebViewSlot(
 fun BrowserScreen(
     viewModel: BrowserViewModel,
     isolationManager: WebViewIsolationManager,
+    vpnState: VpnUiState,
+    onOpenVpn: () -> Unit,
+    onReconnectVpn: () -> Unit,
+    onDismissVpnBlock: () -> Unit,
     onOpenDownloads: () -> Unit,
     onNavigateBackToProfiles: () -> Unit
 ) {
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val proxyState by viewModel.proxyState.collectAsStateWithLifecycle()
     val isNativeMultiProfile by viewModel.isNativeMultiProfileSupported.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -157,7 +165,6 @@ fun BrowserScreen(
     }
 
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
-    var showProxySheet by rememberSaveable { mutableStateOf(false) }
     var showTabsSheet by rememberSaveable { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<WebContextMenuTarget?>(null) }
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -358,7 +365,6 @@ fun BrowserScreen(
                 }
             }
             tabSlots.clear()
-            isolationManager.clearProfileProxy()
             activeUploadCallback?.onReceiveValue(null)
             activeUploadCallback = null
         }
@@ -414,26 +420,11 @@ fun BrowserScreen(
         ).joinToString("|")
     }
 
-    val proxyConfigSignature = remember(currentProfile.proxyEnabled, currentProfile.proxyAddress) {
-        "${currentProfile.proxyEnabled}|${currentProfile.proxyAddress}"
-    }
-    var lastAppliedProxySignature by remember { mutableStateOf<String?>(null) }
-
-    // Aplicar proxy del perfil activo antes de recargar pestañas abiertas
-    LaunchedEffect(proxyConfigSignature) {
-        if (lastAppliedProxySignature != proxyConfigSignature) {
-            isolationManager.applyProfileProxy(currentProfile) {
-                mainHandler.post {
-                    val hadPrevious = lastAppliedProxySignature != null
-                    lastAppliedProxySignature = proxyConfigSignature
-                    if (hadPrevious) {
-                        tabSlots.values.forEach { slot ->
-                            if (slot.hasLoadedInitialUrl) {
-                                slot.webView.reload()
-                            }
-                        }
-                    }
-                }
+    // Si la VPN cae con bloqueo de tráfico activado, detener cargas en curso
+    LaunchedEffect(vpnState.webTrafficBlockedNow) {
+        if (vpnState.webTrafficBlockedNow) {
+            tabSlots.values.forEach { slot ->
+                runCatching { slot.webView.stopLoading() }
             }
         }
     }
@@ -456,6 +447,12 @@ fun BrowserScreen(
     }
 
     fun loadInActiveTab(rawInput: String) {
+        if (vpnState.webTrafficBlockedNow) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Tráfico bloqueado porque la VPN se desconectó")
+            }
+            return
+        }
         val targetUrl = viewModel.normalizeUrlOrSearch(rawInput)
         viewModel.setEditingUrl(false)
         focusManager.clearFocus()
@@ -478,13 +475,14 @@ fun BrowserScreen(
         ) {
             BrowserTopBar(
                 profile = currentProfile,
+                vpnState = vpnState,
                 addressInput = uiState.addressInput,
                 currentUrl = activeTab.url,
                 isLoading = activeTab.isLoading,
                 progress = activeTab.progress,
                 tabCount = uiState.tabs.size,
                 onBackToProfiles = onNavigateBackToProfiles,
-                onProxyBadgeClick = { showProxySheet = true },
+                onVpnBadgeClick = onOpenVpn,
                 onAddressChange = viewModel::onAddressInputChange,
                 onAddressFocusChange = { focused ->
                     if (focused) {
@@ -562,17 +560,26 @@ fun BrowserScreen(
                     )
                 }
 
-                activeTab.errorMessage?.let { errMsg ->
-                    WebErrorOverlay(
-                        message = errMsg,
-                        onRetry = {
-                            viewModel.updateTabNavigationState(
-                                tabId = activeTab.id,
-                                clearError = true
-                            )
-                            tabSlots[activeTab.id]?.webView?.reload()
-                        }
+                if (vpnState.webTrafficBlockedNow) {
+                    VpnTrafficBlockedOverlay(
+                        errorMessage = vpnState.errorMessage ?: "La conexión WireGuard se interrumpió.",
+                        onReconnect = onReconnectVpn,
+                        onOpenVpn = onOpenVpn,
+                        onAllowDirectTraffic = onDismissVpnBlock
                     )
+                } else {
+                    activeTab.errorMessage?.let { errMsg ->
+                        WebErrorOverlay(
+                            message = errMsg,
+                            onRetry = {
+                                viewModel.updateTabNavigationState(
+                                    tabId = activeTab.id,
+                                    clearError = true
+                                )
+                                tabSlots[activeTab.id]?.webView?.reload()
+                            }
+                        )
+                    }
                 }
             }
 
@@ -595,34 +602,17 @@ fun BrowserScreen(
     if (showSettingsSheet) {
         ProfileSettingsSheet(
             profile = currentProfile,
+            vpnState = vpnState,
             isNativeMultiProfile = isNativeMultiProfile,
             onDismiss = { showSettingsSheet = false },
             onSaveNetworkSettings = viewModel::updateNetworkSettings,
             onRegenerateFingerprint = viewModel::regenerateFingerprint,
-            onOpenProxySheet = { showProxySheet = true },
-            onQuickRandomProxy = { viewModel.assignRandomWorkingProxy() },
+            onOpenVpn = onOpenVpn,
             onClearProfileData = {
                 viewModel.clearCurrentProfileData(tabSlots.values.map { it.webView })
             },
             onOpenDownloads = onOpenDownloads,
             onExitProfile = onNavigateBackToProfiles
-        )
-    }
-
-    if (showProxySheet) {
-        ProfileProxySheet(
-            profile = currentProfile,
-            proxyState = proxyState,
-            isProxySupported = viewModel.isProxyOverrideSupported,
-            onDismiss = { showProxySheet = false },
-            onLoadPool = viewModel::loadProxyPool,
-            onVerifyList = viewModel::findWorkingProxies,
-            onAssignRandom = viewModel::assignRandomWorkingProxy,
-            onSelectProxy = viewModel::applyProxy,
-            onApplyManual = viewModel::applyManualProxy,
-            onImportJson = viewModel::importProxyJson,
-            onDisableProxy = viewModel::disableProxy,
-            onTestCurrent = viewModel::testCurrentProxy
         )
     }
 
@@ -836,13 +826,14 @@ private fun parseVideoHitInfo(rawResult: String?): VideoHitInfo? {
 @Composable
 private fun BrowserTopBar(
     profile: BrowserProfile,
+    vpnState: VpnUiState,
     addressInput: String,
     currentUrl: String,
     isLoading: Boolean,
     progress: Int,
     tabCount: Int,
     onBackToProfiles: () -> Unit,
-    onProxyBadgeClick: () -> Unit,
+    onVpnBadgeClick: () -> Unit,
     onAddressChange: (String) -> Unit,
     onAddressFocusChange: (Boolean) -> Unit,
     onClearAddress: () -> Unit,
@@ -905,20 +896,45 @@ private fun BrowserTopBar(
                     }
                 }
 
-                if (profile.proxyEnabled && profile.proxyAddress.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onProxyBadgeClick)
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                            .testTag("active_proxy_badge"),
-                        contentAlignment = Alignment.Center
-                    ) {
+                val vpnConnected = vpnState.phase == VpnConnectionPhase.CONNECTED
+                val vpnWarn = vpnState.phase == VpnConnectionPhase.CONNECTED_UNVERIFIED ||
+                    vpnState.phase == VpnConnectionPhase.CONNECTING ||
+                    vpnState.phase == VpnConnectionPhase.VERIFYING_IP ||
+                    vpnState.phase == VpnConnectionPhase.RECONNECTING
+                val vpnError = vpnState.phase == VpnConnectionPhase.ERROR
+                val badgeBg = when {
+                    vpnConnected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                    vpnWarn -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
+                    vpnError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val badgeTint = when {
+                    vpnConnected -> MaterialTheme.colorScheme.secondary
+                    vpnWarn -> MaterialTheme.colorScheme.tertiary
+                    vpnError -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onVpnBadgeClick)
+                        .background(badgeBg)
+                        .padding(horizontal = 7.dp, vertical = 7.dp)
+                        .testTag("active_vpn_badge"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (vpnConnected && !vpnState.activeCountry.isNullOrBlank()) {
                         Text(
-                            text = FreeProxyManager.countryCodeToFlag(profile.proxyCountry),
+                            text = PublicIpVerifier.countryCodeToFlag(vpnState.activeCountry),
                             style = MaterialTheme.typography.labelMedium
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnLock,
+                            contentDescription = "VPN WireGuard",
+                            tint = badgeTint,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -1408,11 +1424,7 @@ private fun IsolatedWebViewHost(
             if (!slot.hasLoadedInitialUrl) {
                 slot.hasLoadedInitialUrl = true
                 val headers = mapOf("Accept-Language" to profile.languagesCsv)
-                isolationManager.applyProfileProxy(profile) {
-                    webView.post {
-                        webView.loadUrl(tab.url, headers)
-                    }
-                }
+                webView.loadUrl(tab.url, headers)
             }
 
             webView
@@ -1575,3 +1587,97 @@ private fun TabsModalSheet(
         }
     }
 }
+
+@Composable
+private fun VpnTrafficBlockedOverlay(
+    errorMessage: String,
+    onReconnect: () -> Unit,
+    onOpenVpn: () -> Unit,
+    onAllowDirectTraffic: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("vpn_blocked_overlay"),
+        color = MaterialTheme.colorScheme.background.copy(alpha = 0.96f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.VpnLock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Text(
+                text = stringResource(R.string.vpn_blocked_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "$errorMessage\nEl bloqueo local impide nuevas cargas desde la app hasta restablecer el túnel o permitir tráfico directo.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Button(
+                onClick = onReconnect,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vpn_blocked_reconnect_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.vpn_blocked_reconnect))
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onOpenVpn,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vpn_blocked_open_button")
+            ) {
+                Text(stringResource(R.string.vpn_blocked_open_settings))
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            TextButton(
+                onClick = onAllowDirectTraffic,
+                modifier = Modifier.testTag("vpn_blocked_allow_direct_button")
+            ) {
+                Text(stringResource(R.string.vpn_blocked_allow_direct))
+            }
+        }
+    }
+}
+

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -77,15 +78,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.BrowserProfile
-import com.example.proxy.FreeProxyManager
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ProfileAccentColors
+import com.example.vpn.VpnConnectionPhase
+import com.example.vpn.VpnUiState
 
 @Composable
 fun ProfilesScreen(
     viewModel: ProfilesViewModel,
+    vpnState: VpnUiState,
     onOpenProfile: (String) -> Unit,
-    onOpenDownloads: () -> Unit
+    onOpenDownloads: () -> Unit,
+    onOpenVpn: () -> Unit
 ) {
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val createdProfileId by viewModel.createdProfileEvent.collectAsStateWithLifecycle()
@@ -156,6 +160,8 @@ fun ProfilesScreen(
                     profileCount = profiles.size,
                     isNativeMultiProfile = isNativeMultiProfile,
                     activeDownloadCount = activeDownloadCount,
+                    vpnState = vpnState,
+                    onOpenVpn = onOpenVpn,
                     onOpenDownloads = onOpenDownloads,
                     onCleanAllClick = { showCleanAllDialog = true }
                 )
@@ -298,6 +304,8 @@ private fun ProfilesHeader(
     profileCount: Int,
     isNativeMultiProfile: Boolean,
     activeDownloadCount: Int,
+    vpnState: VpnUiState,
+    onOpenVpn: () -> Unit,
     onOpenDownloads: () -> Unit,
     onCleanAllClick: () -> Unit
 ) {
@@ -329,6 +337,41 @@ private fun ProfilesHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                val vpnConnected = vpnState.phase == VpnConnectionPhase.CONNECTED
+                val vpnPendingOrWarn = vpnState.phase == VpnConnectionPhase.CONNECTED_UNVERIFIED ||
+                    vpnState.phase == VpnConnectionPhase.CONNECTING ||
+                    vpnState.phase == VpnConnectionPhase.VERIFYING_IP ||
+                    vpnState.phase == VpnConnectionPhase.RECONNECTING
+                IconButton(
+                    onClick = onOpenVpn,
+                    modifier = Modifier.testTag("open_vpn_button")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (vpnConnected || vpnPendingOrWarn || vpnState.phase == VpnConnectionPhase.ERROR) {
+                                Badge(
+                                    containerColor = when {
+                                        vpnConnected -> MaterialTheme.colorScheme.secondary
+                                        vpnPendingOrWarn -> MaterialTheme.colorScheme.tertiary
+                                        else -> MaterialTheme.colorScheme.error
+                                    }
+                                )
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnLock,
+                            contentDescription = "VPN WireGuard",
+                            tint = if (vpnConnected) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onBackground
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = onOpenDownloads,
                     modifier = Modifier.testTag("open_downloads_button")
@@ -523,12 +566,7 @@ private fun ProfileCard(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Text(
-                    text = if (profile.proxyEnabled && profile.proxyAddress.isNotBlank()) {
-                        val flag = FreeProxyManager.countryCodeToFlag(profile.proxyCountry)
-                        "${profile.timezoneId} · $flag ${profile.proxyProtocol.uppercase()} · Sin historial"
-                    } else {
-                        "${profile.timezoneId} · Sin historial"
-                    },
+                    text = "${profile.timezoneId} · Sin historial",
                     fontFamily = JetBrainsMonoFontFamily,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.9f),

@@ -9,8 +9,6 @@ import android.webkit.WebView
 import android.webkit.WebViewDatabase
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
@@ -67,57 +65,6 @@ class WebViewIsolationManager {
         return runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         }.getOrDefault(false)
-    }
-
-    fun isProxyOverrideSupported(): Boolean {
-        return runCatching {
-            WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
-        }.getOrDefault(false)
-    }
-
-    /**
-     * Aplica el proxy configurado en el perfil activo mediante Chromium ProxyController.
-     * No agrega addDirect() para evitar filtrar la IP real si el proxy deja de responder.
-     */
-    fun applyProfileProxy(
-        profile: BrowserProfile,
-        onApplied: (Boolean) -> Unit = {}
-    ) {
-        if (!profile.proxyEnabled || profile.proxyAddress.isBlank()) {
-            clearProfileProxy { onApplied(true) }
-            return
-        }
-        if (!isProxyOverrideSupported()) {
-            onApplied(false)
-            return
-        }
-        runCatching {
-            val proxyConfig = ProxyConfig.Builder()
-                .addProxyRule(profile.proxyAddress)
-                .build()
-            ProxyController.getInstance().setProxyOverride(
-                proxyConfig,
-                { command -> command.run() },
-                { onApplied(true) }
-            )
-        }.onFailure {
-            onApplied(false)
-        }
-    }
-
-    fun clearProfileProxy(onCleared: () -> Unit = {}) {
-        if (!isProxyOverrideSupported()) {
-            onCleared()
-            return
-        }
-        runCatching {
-            ProxyController.getInstance().clearProxyOverride(
-                { command -> command.run() },
-                { onCleared() }
-            )
-        }.onFailure {
-            onCleared()
-        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")

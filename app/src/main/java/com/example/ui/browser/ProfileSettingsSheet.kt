@@ -17,10 +17,9 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -45,13 +44,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.BrowserProfile
-import com.example.proxy.FreeProxyManager
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.vpn.PublicIpVerifier
+import com.example.vpn.VpnConnectionPhase
+import com.example.vpn.VpnUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSettingsSheet(
     profile: BrowserProfile,
+    vpnState: VpnUiState,
     isNativeMultiProfile: Boolean,
     onDismiss: () -> Unit,
     onSaveNetworkSettings: (
@@ -62,8 +64,7 @@ fun ProfileSettingsSheet(
         cookiesEnabled: Boolean
     ) -> Unit,
     onRegenerateFingerprint: () -> Unit,
-    onOpenProxySheet: () -> Unit,
-    onQuickRandomProxy: () -> Unit,
+    onOpenVpn: () -> Unit,
     onClearProfileData: () -> Unit,
     onOpenDownloads: () -> Unit,
     onExitProfile: () -> Unit
@@ -215,86 +216,92 @@ fun ProfileSettingsSheet(
                 Text(stringResource(R.string.save_changes))
             }
 
-            // Proxy por perfil (ProxyController; no es VPN cifrada)
+            // VPN global de la aplicación (WireGuard)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Public,
+                    imageVector = Icons.Rounded.VpnLock,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = stringResource(R.string.proxy_section_title),
+                    text = "VPN integrada (WireGuard)",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
 
+            val vpnConnected = vpnState.phase == VpnConnectionPhase.CONNECTED
+            val vpnUnverified = vpnState.phase == VpnConnectionPhase.CONNECTED_UNVERIFIED
+            val vpnBusy = vpnState.phase == VpnConnectionPhase.CONNECTING ||
+                vpnState.phase == VpnConnectionPhase.VERIFYING_IP ||
+                vpnState.phase == VpnConnectionPhase.RECONNECTING
+            val vpnBorderColor = when {
+                vpnConnected -> MaterialTheme.colorScheme.secondary
+                vpnUnverified || vpnBusy -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.outline
+            }
+            val vpnStatusText = when {
+                vpnConnected -> {
+                    val flag = PublicIpVerifier.countryCodeToFlag(vpnState.activeCountry.orEmpty())
+                    val ip = vpnState.vpnIpInfo?.ip ?: "verificada"
+                    "$flag Conectado · ${vpnState.activeConfigName.orEmpty()} ($ip)"
+                }
+                vpnUnverified -> "Túnel iniciado sin cambio de IP confirmado"
+                vpnBusy -> vpnState.statusDetail ?: "Conectando túnel WireGuard…"
+                vpnState.phase == VpnConnectionPhase.ERROR -> vpnState.errorMessage ?: "Error en VPN"
+                else -> "Desconectada · tráfico directo"
+            }
+
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (profile.proxyEnabled) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.outline
-                )
+                border = BorderStroke(1.dp, vpnBorderColor)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (profile.proxyEnabled && profile.proxyAddress.isNotBlank()) {
-                            "${FreeProxyManager.countryCodeToFlag(profile.proxyCountry)} ${profile.proxyAddress}"
-                        } else {
-                            stringResource(R.string.proxy_direct_connection)
-                        },
-                        fontFamily = if (profile.proxyEnabled) JetBrainsMonoFontFamily else null,
+                        text = vpnStatusText,
+                        fontFamily = if (vpnConnected) JetBrainsMonoFontFamily else null,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (profile.proxyEnabled) {
-                            MaterialTheme.colorScheme.primary
+                        color = if (vpnConnected) {
+                            MaterialTheme.colorScheme.secondary
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Text(
+                        text = "Una única conexión VPN protege el tráfico de todos los perfiles WebView de la app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenVpn()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_vpn_from_settings_button")
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onOpenProxySheet()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("open_proxy_sheet_button")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.proxy_manage_action),
-                                maxLines = 1
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onDismiss()
-                                onQuickRandomProxy()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("quick_random_proxy_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = stringResource(R.string.proxy_random_action),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.VpnLock,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (vpnState.isActive) "Administrar VPN" else "Abrir VPN WireGuard",
+                            maxLines = 1
+                        )
                     }
                 }
             }

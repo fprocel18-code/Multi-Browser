@@ -6,7 +6,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -21,6 +23,8 @@ import com.example.ui.downloads.DownloadsViewModel
 import com.example.ui.profiles.ProfilesScreen
 import com.example.ui.profiles.ProfilesViewModel
 import com.example.ui.theme.PerfilBrowserTheme
+import com.example.ui.vpn.VpnScreen
+import com.example.ui.vpn.VpnViewModel
 
 class MainActivity : ComponentActivity() {
 
@@ -46,10 +50,12 @@ class MainActivity : ComponentActivity() {
 private const val ROUTE_PROFILES = "profiles"
 private const val ROUTE_BROWSER = "browser/{profileId}"
 private const val ROUTE_DOWNLOADS = "downloads"
+private const val ROUTE_VPN = "vpn"
 
 @Composable
 private fun PerfilBrowserNavGraph(appContainer: AppContainer) {
     val navController = rememberNavController()
+    val vpnState by appContainer.vpnConnectionManager.uiState.collectAsStateWithLifecycle()
 
     NavHost(
         navController = navController,
@@ -66,11 +72,15 @@ private fun PerfilBrowserNavGraph(appContainer: AppContainer) {
             )
             ProfilesScreen(
                 viewModel = profilesViewModel,
+                vpnState = vpnState,
                 onOpenProfile = { profileId ->
                     navController.navigate("browser/$profileId")
                 },
                 onOpenDownloads = {
                     navController.navigate(ROUTE_DOWNLOADS)
+                },
+                onOpenVpn = {
+                    navController.navigate(ROUTE_VPN)
                 }
             )
         }
@@ -88,14 +98,23 @@ private fun PerfilBrowserNavGraph(appContainer: AppContainer) {
                     BrowserViewModel.Factory(
                         profileId = profileId,
                         repository = appContainer.profileRepository,
-                        downloadManager = appContainer.appDownloadManager,
-                        proxyManager = appContainer.freeProxyManager
+                        downloadManager = appContainer.appDownloadManager
                     )
                 }
             )
             BrowserScreen(
                 viewModel = browserViewModel,
                 isolationManager = appContainer.isolationManager,
+                vpnState = vpnState,
+                onOpenVpn = {
+                    navController.navigate(ROUTE_VPN)
+                },
+                onReconnectVpn = {
+                    appContainer.vpnConnectionManager.reconnectLast()
+                },
+                onDismissVpnBlock = {
+                    appContainer.vpnConnectionManager.dismissWebTrafficBlock()
+                },
                 onOpenDownloads = {
                     navController.navigate(ROUTE_DOWNLOADS)
                 },
@@ -113,6 +132,20 @@ private fun PerfilBrowserNavGraph(appContainer: AppContainer) {
             )
             DownloadsScreen(
                 viewModel = downloadsViewModel,
+                onNavigateBack = {
+                    navController.popBackStack()
+                }
+            )
+        }
+
+        composable(route = ROUTE_VPN) {
+            val vpnViewModel: VpnViewModel = viewModel(
+                factory = remember {
+                    VpnViewModel.Factory(appContainer.vpnConnectionManager)
+                }
+            )
+            VpnScreen(
+                viewModel = vpnViewModel,
                 onNavigateBack = {
                     navController.popBackStack()
                 }

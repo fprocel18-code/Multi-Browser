@@ -11,7 +11,7 @@ import com.example.data.model.DownloadRecord
 
 @Database(
     entities = [BrowserProfile::class, DownloadRecord::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class PerfilDatabase : RoomDatabase() {
@@ -118,6 +118,67 @@ abstract class PerfilDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS browser_profiles_v4 (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        storageKey TEXT NOT NULL,
+                        accentColorIndex INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        lastOpenedAt INTEGER NOT NULL,
+                        desktopMode INTEGER NOT NULL,
+                        customUserAgent TEXT NOT NULL,
+                        javaScriptEnabled INTEGER NOT NULL,
+                        imagesEnabled INTEGER NOT NULL,
+                        cookiesEnabled INTEGER NOT NULL,
+                        fingerprintSeed INTEGER NOT NULL,
+                        fingerprintHash TEXT NOT NULL,
+                        platform TEXT NOT NULL,
+                        screenWidth INTEGER NOT NULL,
+                        screenHeight INTEGER NOT NULL,
+                        devicePixelRatio REAL NOT NULL,
+                        colorDepth INTEGER NOT NULL,
+                        locale TEXT NOT NULL,
+                        languagesCsv TEXT NOT NULL,
+                        timezoneId TEXT NOT NULL,
+                        timezoneOffsetMinutes INTEGER NOT NULL,
+                        hardwareConcurrency INTEGER NOT NULL,
+                        deviceMemoryGb INTEGER NOT NULL,
+                        maxTouchPoints INTEGER NOT NULL,
+                        webglVendor TEXT NOT NULL,
+                        webglRenderer TEXT NOT NULL,
+                        canvasNoiseSeed INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO browser_profiles_v4 (
+                        id, name, storageKey, accentColorIndex, createdAt, lastOpenedAt,
+                        desktopMode, customUserAgent, javaScriptEnabled, imagesEnabled, cookiesEnabled,
+                        fingerprintSeed, fingerprintHash, platform, screenWidth, screenHeight,
+                        devicePixelRatio, colorDepth, locale, languagesCsv, timezoneId,
+                        timezoneOffsetMinutes, hardwareConcurrency, deviceMemoryGb, maxTouchPoints,
+                        webglVendor, webglRenderer, canvasNoiseSeed
+                    )
+                    SELECT
+                        id, name, storageKey, accentColorIndex, createdAt, lastOpenedAt,
+                        desktopMode, customUserAgent, javaScriptEnabled, imagesEnabled, cookiesEnabled,
+                        fingerprintSeed, fingerprintHash, platform, screenWidth, screenHeight,
+                        devicePixelRatio, colorDepth, locale, languagesCsv, timezoneId,
+                        timezoneOffsetMinutes, hardwareConcurrency, deviceMemoryGb, maxTouchPoints,
+                        webglVendor, webglRenderer, canvasNoiseSeed
+                    FROM browser_profiles
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE browser_profiles")
+                db.execSQL("ALTER TABLE browser_profiles_v4 RENAME TO browser_profiles")
+            }
+        }
+
         fun getInstance(context: Context): PerfilDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -125,7 +186,7 @@ abstract class PerfilDatabase : RoomDatabase() {
                     PerfilDatabase::class.java,
                     "perfil_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
